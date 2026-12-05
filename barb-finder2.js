@@ -5,6 +5,8 @@
  */
 (function () {
     'use strict';
+    const VERSION = '4.0-highlight';
+    console.info('[Barb Finder] Version:', VERSION);
     const gd = window.game_data;
     const $ = window.jQuery;
     if (!gd || !$ || !gd.village) return alert('Open Tribal Wars first.');
@@ -32,7 +34,7 @@
     $('#barbScript').remove();
     const panel = $(`
       <div id="barbScript" style="background:#36393f;color:#ffffdf;padding:12px;text-align:center;border:1px solid #3e4147">
-        <h2 style="color:#ffffdf">Barb finder</h2>
+        <h2 style="color:#ffffdf">Barb finder v4.0</h2>
         <textarea id="script" rows="5" readonly style="width:95%;max-width:550px;resize:vertical;display:none" placeholder="Rally script"></textarea>
         <div style="margin:8px 0">
           <input id="inner" type="number" min="0" value="0" style="width:100px" placeholder="Inner radius">
@@ -131,7 +133,7 @@
             ids.add(String(id));
             if (byId.has(String(id))) coords.add(byId.get(String(id)));
         }
-        console.log('[Barb Finder] Pink highlights:', {ids:[...ids], coords:[...coords]});
+        console.log('[Barb Finder] Pink highlights:', {ids:[...ids], coords:[...coords], unmatchedIds:[...ids].filter(id => !byId.has(id))});
         return {ids, coords};
     }
     function findBarbs() {
@@ -155,7 +157,7 @@
             showResults(found, 'Total found');
             el('compareCoordsBtn').toggle(found.length > 0);
             el('removeAllLA').toggle(found.length > 0);
-            status('In range: ' + inRange.length + ' / Manual excluded: ' + manualRemoved.length + ' / Highlight excluded: ' + highlightRemoved.length + ' / Remaining: ' + found.length);
+            status('v4.0 / In range: ' + inRange.length + ' / Manual excluded: ' + manualRemoved.length + ' / Highlight excluded: ' + highlightRemoved.length + ' / Remaining: ' + found.length);
             console.log('[Barb Finder] Search exclusions:', {manualRemoved, highlightInRange, highlightRemoved, remaining:found});
         } catch (e) {
             el('barbHighlightStatus').text('Highlight check failed. No search result generated.');
