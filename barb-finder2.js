@@ -1,11 +1,12 @@
 /* Barb Finder — original concept: Sophie "Shinko to Kuma".
  * Revised: explicit village context, outgoing command filtering,
  * LA pagination, scoped cache, error reporting, and live pink map highlights.
+ * v5: one-click cumulative filters; no intermediate output.
  * Read-only game requests; rally bookmarklet fills fields only.
  */
 (function () {
     'use strict';
-    const VERSION = '4.0-highlight';
+    const VERSION = '5.0-unified';
     console.info('[Barb Finder] Version:', VERSION);
     const gd = window.game_data;
     const $ = window.jQuery;
@@ -34,7 +35,7 @@
     $('#barbScript').remove();
     const panel = $(`
       <div id="barbScript" style="background:#36393f;color:#ffffdf;padding:12px;text-align:center;border:1px solid #3e4147">
-        <h2 style="color:#ffffdf">Barb finder v4.0</h2>
+        <h2 style="color:#ffffdf">Barb finder v5.0</h2>
         <textarea id="script" rows="5" readonly style="width:95%;max-width:550px;resize:vertical;display:none" placeholder="Rally script"></textarea>
         <div style="margin:8px 0">
           <input id="inner" type="number" min="0" value="0" style="width:100px" placeholder="Inner radius">
@@ -45,9 +46,8 @@
         <p id="barbExcludedStatus"></p>
         <p id="barbHighlightStatus" style="color:#ff99ff;overflow-wrap:anywhere" role="status">Pink map highlights (#FF00FF): checked on each search.</p>
         <button type="button" class="btn" id="findCoords" disabled>Find barbs</button>
-        <button type="button" class="btn" id="compareCoordsBtn" style="display:none">Remove LA barbs</button>
-        <button type="button" class="btn" id="removeAllLA" style="display:none">Remove all LA listed</button>
-        <p style="font-size:11px">Remove LA barbs: current village outgoing attacks (including LA).<br>Remove all LA listed: all villages shown in Loot Assistant.</p>
+        <p style="font-size:11px">One click: manual exclusions + pink highlights + all LA listed villages + current village outgoing attacks.</p>
+        <p id="barbFilterSummary" style="white-space:pre-line;overflow-wrap:anywhere" role="status"></p>
         <p id="barbStatus" role="status">Loading village data...</p>
         <div id="coords" style="overflow-wrap:anywhere;text-align:left"></div>
         <p style="font-size:11px">Original creator: Sophie “Shinko to Kuma”</p>
@@ -67,10 +67,11 @@
     function clearOutput() {
         el('coords').empty();
         el('script').val('').hide();
+        el('barbFilterSummary').empty();
     }
     function setBusy(value) {
         busy = value;
-        ['findCoords','compareCoordsBtn','removeAllLA','inner','outer','barbExcluded'].forEach(id => el(id).prop('disabled', value));
+        ['findCoords','inner','outer','barbExcluded'].forEach(id => el(id).prop('disabled', value));
     }
     function rallyBookmarklet(coords) {
         const key = 'barbFinderRally:' + scope + ':' + gd.village.id + ':' + coords.join(' ');
@@ -136,33 +137,64 @@
         console.log('[Barb Finder] Pink highlights:', {ids:[...ids], coords:[...coords], unmatchedIds:[...ids].filter(id => !byId.has(id))});
         return {ids, coords};
     }
-    function findBarbs() {
+    // Each coordinate belongs to the first matching exclusion category only.
+    function applyExclusions(inRange, manual, highlights, la, outgoing) {
+        const removed = {manual:[], highlight:[], la:[], outgoing:[]};
+        const remaining = [];
+        for (const c of inRange) {
+            if (manual.has(c)) removed.manual.push(c);
+            else if (highlights.has(c)) removed.highlight.push(c);
+            else if (la.has(c)) removed.la.push(c);
+            else if (outgoing.has(c)) removed.outgoing.push(c);
+            else remaining.push(c);
+        }
+        return {removed, remaining};
+    }
+    async function findBarbs() {
         if (busy) return;
         found = [];
         clearOutput();
-        el('compareCoordsBtn').hide();
-        el('removeAllLA').hide();
         const a = Number(el('inner').val()), b = Number(el('outer').val());
         if (!String(el('outer').val()).trim() || !Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < a) return status('Enter valid radii: 0 <= inner <= outer.', true);
+        setBusy(true);
+        el('findCoords').text('Searching...');
         try {
+            status('Step 1/3: checking range, manual exclusions and pink highlights...');
             const excluded = saveExcluded();
-            const highlights = getHighlightExclusions();
             const inRange = villages.filter(c => distance(c) >= a && distance(c) <= b);
-            const manualRemoved = inRange.filter(c => excluded.has(c));
+            getHighlightExclusions(); // Fail early if map highlight data is missing.
+            status('Step 2/3: checking all Loot Assistant listed villages...');
+            const la = await getLAList();
+            status('Step 3/3: checking outgoing attacks...');
+            const outgoing = await getOutgoingTargets();
+            // Read again at the end so that the latest loaded map state is used.
+            const highlights = getHighlightExclusions();
+            const {removed, remaining} = applyExclusions(inRange, excluded, highlights.coords, la.targets, outgoing.targets);
             const highlightInRange = inRange.filter(c => highlights.coords.has(c));
-            const highlightRemoved = highlightInRange.filter(c => !excluded.has(c));
-            found = inRange.filter(c => !excluded.has(c) && !highlights.coords.has(c)).sort((x,y) => distance(x)-distance(y));
-            el('barbExcludedStatus').text('Saved manual exclusions: ' + excluded.size + ' / Manual excluded in range: ' + manualRemoved.length);
-            el('barbHighlightStatus').text('Pink highlights (#FF00FF): ' + highlights.ids.size + ' IDs / In range: ' + highlightInRange.length + ' / Additional exclusions: ' + highlightRemoved.length + (highlightInRange.length ? ' / Coordinates: ' + highlightInRange.join(' ') : ''));
+            found = remaining.sort((x,y) => distance(x)-distance(y));
+            el('barbExcludedStatus').text('Saved manual exclusions: ' + excluded.size + ' / Manual excluded in range: ' + removed.manual.length);
+            el('barbHighlightStatus').text('Pink highlights (#FF00FF): ' + highlights.ids.size + ' IDs / In range: ' + highlightInRange.length + ' / Additional exclusions: ' + removed.highlight.length + (highlightInRange.length ? ' / Coordinates: ' + highlightInRange.join(' ') : ''));
+            el('barbFilterSummary').text([
+                'Villages in range: ' + inRange.length,
+                'Manual excluded: ' + removed.manual.length,
+                'Pink highlight excluded: ' + removed.highlight.length,
+                'LA listed excluded: ' + removed.la.length,
+                'Outgoing attack excluded: ' + removed.outgoing.length,
+                'Total excluded: ' + (inRange.length - found.length),
+                'Remaining: ' + found.length
+            ].join('\n'));
             showResults(found, 'Total found');
-            el('compareCoordsBtn').toggle(found.length > 0);
-            el('removeAllLA').toggle(found.length > 0);
-            status('v4.0 / In range: ' + inRange.length + ' / Manual excluded: ' + manualRemoved.length + ' / Highlight excluded: ' + highlightRemoved.length + ' / Remaining: ' + found.length);
-            console.log('[Barb Finder] Search exclusions:', {manualRemoved, highlightInRange, highlightRemoved, remaining:found});
+            status('v5.0 / Search complete. ' + la.detail + ' / ' + outgoing.detail);
+            console.log('[Barb Finder] Unified exclusions:', {inRange:inRange.length, removed, highlightInRange, remaining:found});
         } catch (e) {
-            el('barbHighlightStatus').text('Highlight check failed. No search result generated.');
+            found = [];
+            clearOutput();
+            el('barbHighlightStatus').text('Search incomplete. No final result generated.');
             console.error('[Barb Finder]', e);
-            status(e.message || 'Highlight check failed.', true);
+            status('Search failed: ' + (e.message || e.statusText || 'Request failed') + '. No final result generated.', true);
+        } finally {
+            setBusy(false);
+            el('findCoords').text('Find barbs');
         }
     }
     async function getDoc(url) {
@@ -216,7 +248,7 @@
             const page = new URL(url).searchParams.get('Farm_page') || '0';
             if (seen.has(page)) continue;
             if (seen.size >= 200) throw new Error('LA pagination limit reached.');
-            status('Reading Loot Assistant page ' + (Number(page)+1) + '...');
+            status('Step 2/3: Reading Loot Assistant page ' + (Number(page)+1) + '...');
             const doc = await getDoc(url);
             const table = doc.querySelector('#plunder_list');
             if (!table) throw new Error('Loot Assistant table not found.');
@@ -240,31 +272,8 @@
         console.log('[Barb Finder] LA pages:', [...seen], 'targets:', [...targets]);
         return {targets, detail:'LA pages: ' + seen.size};
     }
-    async function filterTargets(mode) {
-        if (busy || !found.length) return;
-        const baseline = found.slice();
-        setBusy(true);
-        clearOutput();
-        status('Checking ' + (mode === 'all' ? 'Loot Assistant list' : 'outgoing attacks') + '...');
-        try {
-            const {targets, detail} = await (mode === 'all' ? getLAList() : getOutgoingTargets());
-            // Refresh the live highlight snapshot before issuing new results.
-            const highlights = getHighlightExclusions();
-            const newlyHighlighted = baseline.filter(c => highlights.coords.has(c));
-            const removed = baseline.filter(c => targets.has(c) || highlights.coords.has(c));
-            const result = baseline.filter(c => !targets.has(c) && !highlights.coords.has(c));
-            if (newlyHighlighted.length) el('barbHighlightStatus').text('Additional pink highlights excluded: ' + newlyHighlighted.join(' '));
-            showResults(result, 'Total left (Removed: ' + removed.length + ')');
-            status(detail + ' / Found: ' + baseline.length + ' / Removed: ' + removed.length + ' / Remaining: ' + result.length);
-            console.log('[Barb Finder] Removed:', removed, 'Remaining:', result);
-        } catch (e) {
-            console.error('[Barb Finder]', e);
-            status('Exclusion failed: ' + (e.message || e.statusText || 'Request failed') + '. No filtered result generated.', true);
-        } finally { setBusy(false); }
-    }
-    el('barbExcluded').on('change', () => { saveExcluded(); found = []; clearOutput(); el('compareCoordsBtn, #removeAllLA').hide(); status('Exclusions changed. Run Find barbs again.'); });
+    el('barbExcluded').on('change', () => { saveExcluded(); found = []; clearOutput(); status('Exclusions changed. Run Find barbs again.'); });
+    el('inner').add(el('outer')).on('input', () => { found = []; clearOutput(); status('Radius changed. Run Find barbs again.'); });
     el('findCoords').on('click', findBarbs);
-    el('compareCoordsBtn').on('click', () => filterTargets('outgoing'));
-    el('removeAllLA').on('click', () => filterTargets('all'));
     init().catch(e => { console.error('[Barb Finder]',e); status('Initialization failed: ' + (e.message || e.statusText || 'Request failed'),true); });
 })();
