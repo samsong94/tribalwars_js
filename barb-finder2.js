@@ -1,6 +1,6 @@
 /* Barb Finder — original concept: Sophie "Shinko to Kuma".
  * Revised: explicit village context, outgoing command filtering,
- * LA pagination, scoped cache, and error reporting.
+ * LA pagination, scoped cache, error reporting, and live pink map highlights.
  * Read-only game requests; rally bookmarklet fills fields only.
  */
 (function () {
@@ -38,9 +38,10 @@
           <input id="inner" type="number" min="0" value="0" style="width:100px" placeholder="Inner radius">
           <input id="outer" type="number" min="0" step="any" style="width:100px" placeholder="Outer radius">
         </div>
-        <label for="barbExcluded">Loss / pink highlight exclusion list</label><br>
+        <label for="barbExcluded">Manual / loss exclusion list</label><br>
         <textarea id="barbExcluded" rows="4" style="width:95%;max-width:550px"></textarea>
         <p id="barbExcludedStatus"></p>
+        <p id="barbHighlightStatus" style="color:#ff99ff;overflow-wrap:anywhere" role="status">Pink map highlights (#FF00FF): checked on each search.</p>
         <button type="button" class="btn" id="findCoords" disabled>Find barbs</button>
         <button type="button" class="btn" id="compareCoordsBtn" style="display:none">Remove LA barbs</button>
         <button type="button" class="btn" id="removeAllLA" style="display:none">Remove all LA listed</button>
@@ -115,18 +116,52 @@
         el('findCoords').prop('disabled', false);
         status('Ready: ' + villages.length + ' barbarian villages.');
     }
+    // TWMap.villageColors: { "6257": [255, 0, 255], ... }
+    // map/village.txt supplies the ID -> coordinate mapping for barb villages.
+    // Do not persist highlights in the manual exclusion list.
+    function getHighlightExclusions() {
+        const colors = window.TWMap && window.TWMap.villageColors;
+        if (!colors || typeof colors !== 'object' || Array.isArray(colors)) {
+            throw new Error('Map highlight data is unavailable. Reload the Map page.');
+        }
+        const ids = new Set(), coords = new Set();
+        for (const [id, rgb] of Object.entries(colors)) {
+            if (!Array.isArray(rgb) || rgb.length !== 3 ||
+                Number(rgb[0]) !== 255 || Number(rgb[1]) !== 0 || Number(rgb[2]) !== 255) continue;
+            ids.add(String(id));
+            if (byId.has(String(id))) coords.add(byId.get(String(id)));
+        }
+        console.log('[Barb Finder] Pink highlights:', {ids:[...ids], coords:[...coords]});
+        return {ids, coords};
+    }
     function findBarbs() {
         if (busy) return;
+        found = [];
+        clearOutput();
+        el('compareCoordsBtn').hide();
+        el('removeAllLA').hide();
         const a = Number(el('inner').val()), b = Number(el('outer').val());
         if (!String(el('outer').val()).trim() || !Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < a) return status('Enter valid radii: 0 <= inner <= outer.', true);
-        const excluded = saveExcluded();
-        const inRange = villages.filter(c => distance(c) >= a && distance(c) <= b);
-        found = inRange.filter(c => !excluded.has(c)).sort((x,y) => distance(x)-distance(y));
-        el('barbExcludedStatus').text('Saved exclusions: ' + excluded.size + ' / Excluded in range: ' + (inRange.length-found.length));
-        showResults(found, 'Total found');
-        el('compareCoordsBtn').toggle(found.length > 0);
-        el('removeAllLA').toggle(found.length > 0);
-        status('Search complete.');
+        try {
+            const excluded = saveExcluded();
+            const highlights = getHighlightExclusions();
+            const inRange = villages.filter(c => distance(c) >= a && distance(c) <= b);
+            const manualRemoved = inRange.filter(c => excluded.has(c));
+            const highlightInRange = inRange.filter(c => highlights.coords.has(c));
+            const highlightRemoved = highlightInRange.filter(c => !excluded.has(c));
+            found = inRange.filter(c => !excluded.has(c) && !highlights.coords.has(c)).sort((x,y) => distance(x)-distance(y));
+            el('barbExcludedStatus').text('Saved manual exclusions: ' + excluded.size + ' / Manual excluded in range: ' + manualRemoved.length);
+            el('barbHighlightStatus').text('Pink highlights (#FF00FF): ' + highlights.ids.size + ' IDs / In range: ' + highlightInRange.length + ' / Additional exclusions: ' + highlightRemoved.length + (highlightInRange.length ? ' / Coordinates: ' + highlightInRange.join(' ') : ''));
+            showResults(found, 'Total found');
+            el('compareCoordsBtn').toggle(found.length > 0);
+            el('removeAllLA').toggle(found.length > 0);
+            status('In range: ' + inRange.length + ' / Manual excluded: ' + manualRemoved.length + ' / Highlight excluded: ' + highlightRemoved.length + ' / Remaining: ' + found.length);
+            console.log('[Barb Finder] Search exclusions:', {manualRemoved, highlightInRange, highlightRemoved, remaining:found});
+        } catch (e) {
+            el('barbHighlightStatus').text('Highlight check failed. No search result generated.');
+            console.error('[Barb Finder]', e);
+            status(e.message || 'Highlight check failed.', true);
+        }
     }
     async function getDoc(url) {
         const html = await $.ajax({url, dataType:'html', timeout:20000, cache:false});
@@ -211,8 +246,12 @@
         status('Checking ' + (mode === 'all' ? 'Loot Assistant list' : 'outgoing attacks') + '...');
         try {
             const {targets, detail} = await (mode === 'all' ? getLAList() : getOutgoingTargets());
-            const removed = baseline.filter(c => targets.has(c));
-            const result = baseline.filter(c => !targets.has(c));
+            // Refresh the live highlight snapshot before issuing new results.
+            const highlights = getHighlightExclusions();
+            const newlyHighlighted = baseline.filter(c => highlights.coords.has(c));
+            const removed = baseline.filter(c => targets.has(c) || highlights.coords.has(c));
+            const result = baseline.filter(c => !targets.has(c) && !highlights.coords.has(c));
+            if (newlyHighlighted.length) el('barbHighlightStatus').text('Additional pink highlights excluded: ' + newlyHighlighted.join(' '));
             showResults(result, 'Total left (Removed: ' + removed.length + ')');
             status(detail + ' / Found: ' + baseline.length + ' / Removed: ' + removed.length + ' / Remaining: ' + result.length);
             console.log('[Barb Finder] Removed:', removed, 'Remaining:', result);
